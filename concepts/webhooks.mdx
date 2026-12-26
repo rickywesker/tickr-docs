@@ -15,15 +15,19 @@ wss://api.tradingnews.press/v1/stream?api_key=YOUR_KEY
 WebSocket streaming is available on the **Pro** ($50/mo) and **Max** ($100/mo) plans. Starter plan users will receive a connection rejection.
 </Note>
 
-## Firehose
+## Choose the urgency levels
 
-The WebSocket is a **firehose** — once connected, all articles are pushed to you automatically as they arrive. There is no subscription step and no filtering. You receive everything.
+Newly published live articles arrive automatically. You do not need a subscription message. Reconnecting starts a live session and does not replay missed articles.
+
+The default stream includes every urgency level. Append `&urgency=breaking,flash` to receive those two levels only. Use one comma-separated parameter for any combination of `breaking`, `flash` and `regular`.
+
+An invalid selection fails the handshake. Some clients report this as HTTP 403. Check the key, streaming access and [query parameters](/api-reference/websocket-stream) before reconnecting.
 
 Max subscribers can opt in to [JEV-powered News Insights](/concepts/news-insights) with `&insights=true`; default connections are unchanged.
 
 ## Connection Limit
 
-Each user has **1 active WebSocket connection**. A new connection from the same user takes over the slot; the old connection closes with code `1000` and reason `Superseded by new connection`.
+Each user can have **one active connection**. A new authenticated connection replaces the previous one. The server requests a normal close (`1000`) on the old connection. Stop that client’s reconnect loop to avoid repeatedly displacing the new session.
 
 ## Message Format
 
@@ -42,32 +46,56 @@ Each message is a JSON object matching the article schema:
 
 ## Reconnection
 
-The server may close connections periodically. Implement automatic reconnection with exponential backoff:
+If a subscriber’s queue fills or a write times out, the server tries to close that connection with code `1013`. A stalled network can prevent the close frame from arriving. Treat any unexpected disconnect as a possible gap.
+
+1. Mark coverage incomplete. Reconnect with backoff and buffer new live articles.
+2. [Fetch articles in ascending order](/api-reference/get-news) from a saved REST checkpoint before the gap. Use `since` with the checkpoint’s `received_at` and `after_id` with its `id`. If you only have a live timestamp, start earlier and overlap the last known interval.
+3. Save each page before advancing the checkpoint. Merge with the live buffer by article `id`. A pending article can temporarily stop an ascending page, so retry before concluding you have caught up. Recheck an overlapping interval for late articles. Keep any interval outside your plan’s history window marked incomplete.
+
+Use `received_at` for pagination. Keep an unknown `published_at` unknown when a strategy requires the original publication time.
+
+If you connected with `urgency=breaking,flash`, include that selection on every REST recovery page. Keep a separate checkpoint for each selection. When adding levels, recover their history from an earlier checkpoint or the start of the interval you need.
+
+The example below handles retries for an established connection. Supply your own `process` and `mark_incomplete` functions. Implement the storage and REST steps above separately. A rejected handshake or a policy close needs investigation.
 
 ```python
 import asyncio
 import json
-import websockets
+import random
 
-async def stream_with_reconnect():
-    backoff = 1
+import websockets
+from websockets.exceptions import ConnectionClosed
+
+async def stream_with_reconnect(uri, process, mark_incomplete):
+    delay = 1
     while True:
         try:
-            async with websockets.connect(
-                "wss://api.tradingnews.press/v1/stream?api_key=YOUR_KEY"
-            ) as ws:
-                backoff = 1  # reset on success
-                async for msg in ws:
-                    article = json.loads(msg)
-                    process(article)
-        except websockets.ConnectionClosed:
-            await asyncio.sleep(backoff)
-            backoff = min(backoff * 2, 60)
+            ws = await websockets.connect(uri)
+        except (OSError, asyncio.TimeoutError):
+            mark_incomplete()
+        else:
+            try:
+                async for message in ws:
+                    process(json.loads(message))
+                    delay = 1
+            except ConnectionClosed as exc:
+                mark_incomplete()
+                if exc.rcvd and exc.rcvd.code == 1008:
+                    raise
+            else:
+                mark_incomplete()
+                if ws.close_code == 1000:
+                    return
+            finally:
+                await ws.close()
+        await asyncio.sleep(random.uniform(delay / 2, delay))
+        delay = min(delay * 2, 60)
 ```
 
 ## Disconnection
 
-The connection closes when:
-- Your plan does not include streaming — Starter (close code `1008`)
-- Invalid API key (close code `1008`)
-- Server maintenance (implement auto-reconnect)
+| Close code | Action |
+| --- | --- |
+| `1000` | Check whether another session replaced this one. |
+| `1008` | Check your API key and streaming entitlement before retrying. |
+| `1013` or interrupted transport | Reconnect with backoff and reconcile the gap. |

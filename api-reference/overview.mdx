@@ -35,7 +35,7 @@ Every article returned by the API follows this structure:
 | `content` | string | Article text (headline or full content) |
 | `urgency` | string | `breaking`, `flash`, or `regular` |
 | `sentiment` | string? | Sentiment label (when available) |
-| `published_at` | string? | ISO 8601 publication time |
+| `published_at` | string? | ISO 8601 original publication time when known. Keep `null` as unknown. |
 | `received_at` | string | ISO 8601 time TradingNews received the article |
 | `tickers` | object[] | **Max plan only.** Per-ticker sentiment for the article, e.g. `[{"ticker": "AAPL", "sentiment": "positive"}]`. Empty array when no tickers are detected. Absent for Starter/Pro responses. |
 | `insights` | object | Max only, and only when `insights=true` is explicitly requested. See [News Insights](/concepts/news-insights). |
@@ -46,7 +46,7 @@ Every article returned by the API follows this structure:
 |--------|------|-------------|--------|
 | GET | `/v1/news` | List recent articles | Starter, Pro, Max |
 | GET | `/v1/news/search` | Semantic search over archive | Max only |
-| WS | `/v1/stream` | Real-time firehose stream | Pro, Max |
+| WS | `/v1/stream` | Live articles with optional urgency filtering | Pro, Max |
 | GET | `/v1/account/usage` | Check plan and rate limit | All tiers |
 
 Default responses keep their existing Base/Pro six-field shape; Max also gets `tickers`. News Insights does not appear on default requests.

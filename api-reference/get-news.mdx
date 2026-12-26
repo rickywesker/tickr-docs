@@ -11,15 +11,15 @@ description: "Retrieve recent financial news articles"
 </ParamField>
 
 <ParamField query="since" type="string" optional>
-  Only return articles received at or after this ISO 8601 datetime. Example: `2026-04-07T00:00:00Z`
+  Start at this ISO 8601 `received_at` timestamp, inclusive. For example, `2026-04-07T00:00:00Z`.
 </ParamField>
 
 <ParamField query="urgency" type="string" optional>
-  Filter by urgency level: `breaking`, `flash`, or `regular`.
+  Omit for all levels. Select up to three levels from `breaking`, `flash` and `regular` in one comma-separated value, such as `urgency=breaking,flash`. Values are case-insensitive. An empty selection, an invalid level or repeated `urgency` parameters return HTTP 400.
 </ParamField>
 
 <ParamField query="order" type="string" default="desc" optional>
-  `desc` returns newest first; `asc` returns oldest first. Combine `asc` with `since` to page forward.
+  `desc` returns newest first. Use `order=asc` with `since` to page forward by receipt time.
 </ParamField>
 
 <ParamField query="after_id" type="string" optional>
@@ -43,6 +43,18 @@ description: "Retrieve recent financial news articles"
 <Note>
   Starter keys can query articles received in the last 24 hours; Pro and Max keys can query the last 7 days. Older `since` values are silently clamped to the allowed window.
 </Note>
+
+### Page forward without skipping ties
+
+Start with `order=asc` and `since` set to the beginning of the interval. After saving a page, set `since` to the last saved article’s `received_at` and `after_id` to its `id`. Preserve the full timestamp precision and let your HTTP client encode the query parameters. Keep the same urgency selection on every page.
+
+```text
+GET /v1/news?order=asc&since=2026-04-07T14:30:02.123456Z&after_id=01KNKV33C9DDADR1HRRWGCSA8V&urgency=breaking,flash
+```
+
+A recent article awaiting final classification can temporarily shorten or stop an ascending page, even with a filter. Retry from the last saved cursor. For [stream recovery](/concepts/webhooks#reconnection), recheck overlapping intervals and deduplicate by `id`. An empty page alone cannot establish complete coverage.
+
+`published_at` is the original publication time when known. Keep `null` values unknown. Use `received_at` to page through the feed.
 
 <RequestExample>
 

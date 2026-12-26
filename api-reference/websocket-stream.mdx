@@ -1,6 +1,6 @@
 ---
 title: "WebSocket Stream"
-description: "Real-time article firehose over WebSocket (Pro and Max plans)"
+description: "Real-time news with optional urgency filters on Pro and Max plans"
 ---
 
 ## Connection
@@ -9,19 +9,29 @@ description: "Real-time article firehose over WebSocket (Pro and Max plans)"
 wss://api.tradingnews.press/v1/stream?api_key=YOUR_KEY
 ```
 
-API key is passed as a query parameter (not a header) since WebSocket connections don't support custom headers in browsers.
+Pass your key in the query string from a trusted client. Keep the full URL out of logs and public browser code.
 
-The optional `&insights=true` query parameter adds public News Insights for Max connections; Starter and Pro opt-in connections close with code `1008` before acceptance. Default streams stay unchanged. See [News Insights](/concepts/news-insights).
+Max subscribers can append `&insights=true` to include [News Insights](/concepts/news-insights). Starter and Pro requests with this option are rejected before acceptance.
 
 <Note>
-WebSocket streaming requires the **Pro** ($50/mo) or **Max** plan. Starter plan connections are rejected with close code `1008`.
+WebSocket streaming requires the **Pro** ($50/mo) or **Max** plan. Starter plan connections are rejected before acceptance.
 </Note>
 
 ## Protocol
 
 ### 1. Connect
 
-Open a WebSocket connection to the URL above. No subscription step is needed — the server immediately begins pushing all articles as they arrive (firehose).
+Open a WebSocket connection to the URL above. New live articles arrive automatically. The stream does not replay missed articles after a reconnect.
+
+All urgency levels are included by default. To receive just the two higher levels, use a single `urgency` parameter.
+
+```
+wss://api.tradingnews.press/v1/stream?api_key=YOUR_KEY&urgency=breaking,flash
+```
+
+Choose up to three levels from `breaking`, `flash` and `regular`, separated by commas. Values are case-insensitive. The server filters on the final classification before queueing each article. A quiet connection may simply have no matches. Regular articles can still be relevant to your strategy.
+
+An invalid level, an empty selection or a repeated parameter fails the handshake. A rejected attempt leaves your existing connection active. Some clients report a handshake failure as HTTP 403.
 
 ### 2. Receive articles
 
@@ -56,15 +66,15 @@ Max-plan streams add a `tickers` array on each message (empty when no tickers ar
 
 ## Connection Limit
 
-Each user has **1 active WebSocket connection**. A new connection for the same user takes over the slot and the old connection closes with code `1000` and reason `Superseded by new connection`. The new connection is not rejected merely because an old one exists.
+Each user can have **one active WebSocket connection**. An accepted connection replaces the old session. The server requests a normal close (`1000`, `Superseded by new connection`) on the old socket.
 
 ## Disconnection
 
-The connection closes when:
-- Your plan is not Pro or Max (close code `1008`)
-- Invalid or inactive API key (close code `1008`)
-- Your subscription expires mid-stream — the server re-checks every 5 minutes (close code `1008`)
-- Server maintenance (implement auto-reconnect)
+- `1000` can indicate that a newer connection took over.
+- `1008` indicates a policy issue. Access is rechecked during streaming. Check your key and streaming plan before retrying.
+- `1013` can indicate a full subscriber queue or a timed-out write. If the network stalls, you may receive no close frame.
+
+After an interruption, [reconnect and reconcile](/concepts/webhooks#reconnection) using `GET /v1/news` with the same urgency selection and deduplicate by article `id`. If you broaden the selection, start from a checkpoint that covers the additional levels. A live connection alone does not establish coverage of the gap.
 
 ## Example: Python
 
@@ -77,7 +87,7 @@ async def main():
     async with websockets.connect(
         "wss://api.tradingnews.press/v1/stream?api_key=YOUR_KEY"
     ) as ws:
-        # Firehose — all articles pushed automatically
+        # The default stream includes all levels. This client displays breaking news only.
         async for message in ws:
             article = json.loads(message)
             if article["urgency"] == "breaking":
@@ -91,7 +101,7 @@ asyncio.run(main())
 ```javascript
 const ws = new WebSocket("wss://api.tradingnews.press/v1/stream?api_key=YOUR_KEY");
 
-// Firehose — all articles pushed automatically
+// Use a trusted runtime. The default stream includes all levels.
 ws.onmessage = ({ data }) => {
   const article = JSON.parse(data);
   if (article.urgency === "breaking") {
@@ -101,6 +111,6 @@ ws.onmessage = ({ data }) => {
 
 ws.onclose = ({ code }) => {
   if (code === 1008) console.log("Auth failed or plan does not include streaming");
-  // Implement reconnection logic
+  if (code === 1013) console.log("Reconnect with backoff and recover missed articles via REST");
 };
 ```

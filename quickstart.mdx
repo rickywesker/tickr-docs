@@ -48,7 +48,9 @@ articles.forEach(a => {
 
 ## 3. Stream real-time news
 
-Connect via WebSocket for live updates (Pro and Max plans):
+Pro and Max plans include [WebSocket streaming](/api-reference/websocket-stream). The examples below receive all urgency levels. Use a trusted client and keep your key private.
+
+For just breaking and flash alerts, append `&urgency=breaking,flash` to your connection URL. Use the same selection when [recovering missed articles](/concepts/webhooks#reconnection) through REST.
 
 <CodeGroup>
 
@@ -60,7 +62,7 @@ import websockets
 async def stream():
     uri = "wss://api.tradingnews.press/v1/stream?api_key=YOUR_KEY"
     async with websockets.connect(uri) as ws:
-        # Firehose — all articles are pushed automatically
+        # All urgency levels are included by default
         async for message in ws:
             article = json.loads(message)
             print(f"[{article['urgency']}] {article['content']}")
@@ -71,7 +73,7 @@ asyncio.run(stream())
 ```javascript Node.js
 const ws = new WebSocket("wss://api.tradingnews.press/v1/stream?api_key=YOUR_KEY");
 
-// Firehose — all articles are pushed automatically
+// All urgency levels are included by default
 ws.onmessage = (event) => {
   const article = JSON.parse(event.data);
   console.log(`[${article.urgency}] ${article.content}`);

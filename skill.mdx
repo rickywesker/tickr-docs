@@ -67,7 +67,7 @@ curl -H "X-API-Key: YOUR_KEY" \
 
 **Query parameters:**
 - `limit` (int, 1-100, default 50) — number of articles
-- `urgency` (string, optional) — filter: `breaking`, `flash`, or `regular`
+- `urgency` (string, optional) — one parameter with one to three comma-separated levels from `breaking`, `flash` and `regular`. For example, `urgency=breaking,flash`. Omit for all levels. Empty, invalid or repeated parameters return HTTP 400.
 - `since` (ISO datetime, optional) — articles at or after this time (Starter: 24h max, Pro/Max: 7 days max)
 - `order` (`desc` or `asc`, default `desc`) — sort by received time
 - `after_id` (26-character ULID, optional) — forward cursor; requires `order=asc` and `since`
@@ -97,7 +97,7 @@ curl -H "X-API-Key: YOUR_KEY" \
 | `content` | string | Article text |
 | `urgency` | string | `breaking`, `flash`, or `regular` |
 | `sentiment` | string? | Sentiment label (when available) |
-| `published_at` | string? | ISO 8601 publication time, when available |
+| `published_at` | string? | ISO 8601 publication time when available. Keep `null` as unknown. |
 | `received_at` | string | ISO 8601 time API received it |
 | `tickers` | object[] | **Max only.** Per-ticker sentiment, e.g. `[{"ticker": "AAPL", "sentiment": "positive"}]`. Empty array when no tickers detected. Absent on Starter/Pro. |
 
@@ -160,18 +160,18 @@ curl -H "X-API-Key: YOUR_KEY" \
 
 ## WebSocket Streaming (Pro and Max)
 
-Connect for real-time push delivery of all articles as they arrive:
+Connect for live updates. The default stream includes all urgency levels.
 
 ```
 wss://api.tradingnews.press/v1/stream?api_key=YOUR_KEY
 ```
 
-- **No subscription message needed** — connect and receive (firehose)
-- **Pro or Max plan required** — Starter keys get rejected (code 1008)
-- **1 active connection per user** — a new connection supersedes the old one; the old socket closes with code `1000`
+- **No subscription message needed** — optionally append `&urgency=breaking,flash` to the URL. Use a single `urgency` parameter with the same values as REST. Invalid selections fail the handshake.
+- **Pro or Max plan required** — Starter keys are rejected before acceptance. A rejected handshake can appear as HTTP 403.
+- **1 active connection per user** — an accepted connection supersedes the old one. Stop retrying the replaced connection (`1000`).
 - Articles arrive as JSON, same format as REST
 - **Max streams** include the `tickers` field on each message; Pro streams omit it
-- **News Insights** is available to Max with `&insights=true`; Starter and Pro opt-in connections close with `1008`. Defaults stay unchanged. See [News Insights](/concepts/news-insights).
+- **News Insights** is available to Max with `&insights=true`. Starter and Pro opt-in connections are rejected. Defaults stay unchanged. See [News Insights](/concepts/news-insights).
 - Subscription status is re-checked every 5 minutes — expired subs are dropped with code 1008
 
 ### Python example
@@ -194,19 +194,9 @@ asyncio.run(stream())
 
 ### Reconnection pattern
 
-```python
-async def stream_with_reconnect():
-    backoff = 1
-    while True:
-        try:
-            async with websockets.connect(uri) as ws:
-                backoff = 1
-                async for msg in ws:
-                    process(json.loads(msg))
-        except websockets.ConnectionClosed:
-            await asyncio.sleep(backoff)
-            backoff = min(backoff * 2, 60)
-```
+A reconnect starts a live stream with no replay. Treat `1013` or a transport interruption as a possible gap. Mark coverage incomplete, reconnect with backoff and buffer new messages. Check the key and plan before retrying `1008`. Stop when another connection takes over.
+
+[Recover missed articles](/concepts/webhooks#reconnection) with `order=asc`, the same `urgency` selection, and the last saved REST cursor (`since` and `after_id`). If you only have a live timestamp, start earlier without `after_id`. Merge by `id`, retry short pages and periodically recheck overlapping intervals. Keep a separate cursor per selection.
 
 ---
 
@@ -257,23 +247,24 @@ articles.forEach((a) => {
 ## Common Patterns
 
 ### Poll for new articles (Starter)
+
+Use the authenticated HTTP client from the example above. Provide durable cursor storage and an idempotent `save_once` keyed by article ID. The first request starts at the start of the available history window. Keep the last cursor when a page is empty. Respect your plan’s rate limit.
+
 ```python
 import time
-last_seen = None
 
+cursor = load_cursor()  # None or a saved (received_at, id) pair
 while True:
-    params = {"limit": 10}
-    if last_seen:
-        params["since"] = last_seen
-    
-    resp = client.get("/v1/news", params=params)
-    articles = resp.json()["articles"]
-    
-    for article in articles:
-        process(article)
-        last_seen = article["received_at"]
-    
-    time.sleep(60)  # 1 req/min for Starter
+    params = {"limit": 100, "order": "asc"}
+    if cursor:
+        params["since"], params["after_id"] = cursor
+    response = client.get("/v1/news", params=params)
+    response.raise_for_status()
+    for article in response.json()["articles"]:
+        save_once(article)
+        cursor = (article["received_at"], article["id"])
+        save_cursor(cursor)
+    time.sleep(60)
 ```
 
 ### News-driven trading signal
